@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Frappe Yatra Scanner</title>
+<style>
+  :root {
+    --bg: #0b1220; --panel: #131c30; --text: #f1f5f9;
+    --muted: #94a3b8; --accent: #3b82f6;
+    --ok: #10b981; --err: #ef4444; --warn: #f59e0b;
+    --border: #233148;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: var(--bg); color: var(--text);
+    min-height: 100vh; padding: 16px;
+  }
+  .wrap { max-width: 480px; margin: 0 auto; }
+  .header { text-align: center; margin-bottom: 16px; }
+  .header h1 { margin: 0; font-size: 20px; font-weight: 700; }
+  .header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+
+  .scanner-box {
+    position: relative; background: black;
+    border-radius: 14px; overflow: hidden;
+    aspect-ratio: 1 / 1; margin-bottom: 14px;
+  }
+  #video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #canvas { display: none; }
+  .frame-overlay {
+    position: absolute; inset: 0;
+    pointer-events: none;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .frame-overlay::before {
+    content: '';
+    width: 70%; height: 70%;
+    border: 3px solid rgba(59,130,246,0.7);
+    border-radius: 12px;
+    box-shadow: 0 0 0 9999px rgba(0,0,0,0.35);
+  }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 18px; margin-bottom: 12px;
+  }
+  button {
+    width: 100%; padding: 14px; font-size: 15px; font-weight: 700;
+    border: 0; border-radius: 10px;
+    background: var(--accent); color: white; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:disabled { opacity: 0.6; }
+
+  .status {
+    text-align: center; font-size: 14px; color: var(--muted); padding: 8px;
+  }
+  .status.err { color: var(--err); }
+
+  .field { margin-bottom: 10px; }
+  .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; }
+  .v { font-size: 16px; font-weight: 500; word-break: break-word; }
+  .pill {
+    display: inline-block; font-family: 'SF Mono', Menlo, monospace;
+    background: rgba(59,130,246,0.15); color: var(--accent);
+    padding: 3px 8px; border-radius: 6px; font-size: 13px; font-weight: 600;
+  }
+  .banner { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
+  .banner.ok { background: rgba(16,185,129,0.15); color: var(--ok); }
+  .banner.warn { background: rgba(245,158,11,0.15); color: #fbbf24; }
+  .banner.err { background: rgba(239,68,68,0.15); color: var(--err); }
+
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <h1>Frappe Yatra — Scanner</h1>
+    <p>Point camera at attendee badge</p>
+  </div>
+
+  <div id="startCard" class="card">
+    <button onclick="startCamera()">Start Camera</button>
+    <div id="startStatus" class="status">Tap to allow camera access</div>
+  </div>
+
+  <div id="scannerView" class="hidden">
+    <div class="scanner-box">
+      <video id="video" playsinline muted></video>
+      <canvas id="canvas"></canvas>
+      <div class="frame-overlay"></div>
+    </div>
+    <div id="status" class="status">Scanning…</div>
+  </div>
+
+  <div id="result" class="hidden">
+    <div id="banner" class="banner"></div>
+    <div class="card">
+      <div class="field"><div class="k">Code</div><div class="v"><span class="pill" id="r_code"></span></div></div>
+      <div class="field"><div class="k">Name</div><div class="v" id="r_name"></div></div>
+      <div class="field"><div class="k">Company</div><div class="v" id="r_company"></div></div>
+      <div class="field"><div class="k">Phone</div><div class="v" id="r_phone"></div></div>
+      <div class="field"><div class="k">Email</div><div class="v" id="r_email"></div></div>
+    </div>
+    <button onclick="scanNext()">Scan Next</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+  // ⚠️ REPLACE WITH YOUR ACTUAL APPS SCRIPT WEB APP URL
+  const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzAJMwJ1tl7xE8LDwXNEiOR_YUw3UPnPAYWlED9Sy3nEdrE08bUWDvZylNvRYaZv8i-/exec';
+
+  const $ = (id) => document.getElementById(id);
+  let stream = null, scanning = false, rafId = null, busy = false;
+
+  async function startCamera() {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+        audio: false,
+      });
+      $('startCard').classList.add('hidden');
+      $('scannerView').classList.remove('hidden');
+      const video = $('video');
+      video.srcObject = stream;
+      await video.play();
+      scanning = true;
+      tick();
+    } catch (e) {
+      const s = $('startStatus');
+      s.textContent = 'Camera error: ' + (e.message || e);
+      s.classList.add('err');
+    }
+  }
+
+  function stopCamera() {
+    scanning = false;
+    if (rafId) cancelAnimationFrame(rafId);
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+    }
+  }
+
+  function tick() {
+    if (!scanning || busy) return;
+    const video = $('video'), canvas = $('canvas');
+    if (video.readyState === video.HAVE_ENOUGH_DATA) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const code = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'dontInvert' });
+      if (code && code.data) {
+        onScanned(code.data);
+        return;
+      }
+    }
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function extractCode(qrText) {
+    try {
+      const url = new URL(qrText);
+      const c = url.searchParams.get('c');
+      if (c) return c;
+    } catch (e) {}
+    const m = qrText.match(/\d{4}\/\d{1,5}/);
+    return m ? m[0] : qrText;
+  }
+
+  async function onScanned(qrText) {
+    busy = true;
+    stopCamera();
+    $('status').textContent = 'Processing…';
+    const code = extractCode(qrText);
+
+    try {
+      // text/plain avoids CORS preflight; Apps Script reads e.postData.contents
+      const res = await fetch(APPS_SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'scan', code: code }),
+        redirect: 'follow',
+      });
+      const data = await res.json();
+      showResult(data);
+    } catch (e) {
+      showResult({ ok: false, error: 'Network error: ' + (e.message || e) });
+    }
+  }
+
+  function showResult(res) {
+    const banner = $('banner');
+    if (!res || !res.ok) {
+      banner.className = 'banner err';
+      banner.textContent = (res && res.error) || 'Failed';
+    } else if (res.alreadyScanned) {
+      banner.className = 'banner warn';
+      banner.textContent = '⚠ Already scanned earlier';
+    } else {
+      banner.className = 'banner ok';
+      banner.textContent = '✓ Marked as scanned';
+      try { navigator.vibrate && navigator.vibrate(120); } catch (e) {}
+    }
+    if (res && res.ok) {
+      $('r_code').textContent = res.code || '';
+      $('r_name').textContent = res.name || '';
+      $('r_company').textContent = res.company || '';
+      $('r_phone').textContent = res.phone || '—';
+      $('r_email').textContent = res.email || '—';
+    }
+    $('scannerView').classList.add('hidden');
+    $('result').classList.remove('hidden');
+    busy = false;
+  }
+
+  function scanNext() {
+    $('result').classList.add('hidden');
+    $('banner').textContent = '';
+    ['r_code','r_name','r_company','r_phone','r_email'].forEach(id => $(id).textContent = '');
+    $('scannerView').classList.remove('hidden');
+    $('status').textContent = 'Scanning…';
+    startCamera();
+  }
+</script>
+</body>
+</html>
